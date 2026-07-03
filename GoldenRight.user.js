@@ -16,6 +16,7 @@
     const POPUP_ID = "golden-right-popover";
     const SPEED_UP_FACTOR = 3;
     const SLOW_DOWN_FACTOR = 0.5;
+    const LONG_PRESS_DELAY_MS = 220;
     const EDITABLE_SELECTOR = "input,textarea,select,[contenteditable],[role='textbox']," +
         ".CodeMirror,.cm-editor,.cm-content,.monaco-editor,.ace_editor,.ace_text-input," +
         ".xterm,.terminal,.webshell,.webssh";
@@ -25,8 +26,8 @@
     let popoverElement = null;
     let popoverHideTimer = null;
     const keyState = {
-        [ARROW_LEFT]: { count: 0, longPress: false, target: null },
-        [ARROW_RIGHT]: { count: 0, longPress: false, target: null },
+        [ARROW_LEFT]: { count: 0, longPress: false, target: null, timer: null },
+        [ARROW_RIGHT]: { count: 0, longPress: false, target: null, timer: null },
     };
     const videoEventGuard = {
         active: false,
@@ -80,9 +81,11 @@
         if (typeof event.stopPropagation === "function") event.stopPropagation();
     }
     function resetKey(direction) {
+        clearTimeout(keyState[direction].timer);
         keyState[direction].count = 0;
         keyState[direction].longPress = false;
         keyState[direction].target = null;
+        keyState[direction].timer = null;
     }
     function onKeyDown(event) {
         const direction = getArrowKey(event);
@@ -99,6 +102,7 @@
         }
         if (controller) {
             consumeKeyboardEvent(event);
+            scheduleLongPress(direction, controller);
         }
         if (state.count < 2 && !event.repeat) return;
         if (state.longPress) {
@@ -106,8 +110,7 @@
             return;
         }
         if (!controller) return;
-        startSpeedControl(direction, controller);
-        state.longPress = true;
+        beginLongPress(direction, controller);
         consumeKeyboardEvent(event);
     }
     function onKeyUp(event) {
@@ -123,6 +126,19 @@
             replayArrowKey(direction, state.target);
         }
         resetKey(direction);
+    }
+    function scheduleLongPress(direction, controller) {
+        const state = keyState[direction];
+        if (state.count !== 1 || state.timer) return;
+        state.timer = setTimeout(() => beginLongPress(direction, controller), LONG_PRESS_DELAY_MS);
+    }
+    function beginLongPress(direction, controller) {
+        const state = keyState[direction];
+        if (state.longPress || state.count === 0 || activeDirection) return;
+        clearTimeout(state.timer);
+        state.timer = null;
+        startSpeedControl(direction, controller);
+        state.longPress = true;
     }
     function startSpeedControl(direction, controller) {
         const factor = direction === ARROW_RIGHT ? SPEED_UP_FACTOR : SLOW_DOWN_FACTOR;
