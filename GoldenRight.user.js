@@ -1,368 +1,275 @@
 // ==UserScript==
 // @name         黄金右键【改】-灵活控制视频倍速-Golden Right-Flexibly control the playback rate of videos
-// @description  Press and hold arrow keys to control video speed: right key (→) for 2x speed, left key (←) for 0.5x speed
+// @description  Press and hold arrow keys to control video speed: right key (→) for 3x speed, left key (←) for 0.5x speed
 // @namespace    http://tampermonkey.net/
 // @homepage     https://github.com/SkyJinXX/Golden-Right
-// @version      2.7
+// @version      2.8
 // @author       SkyJin & edr1412
 // @include     http://*
 // @include     https://*
 // @grant        none
-// @downloadURL https://update.greasyfork.org/scripts/479321/%E9%BB%84%E9%87%91%E5%8F%B3%E9%94%AE%E3%80%90%E6%94%B9%E3%80%91-%E7%81%B5%E6%B4%BB%E6%8E%A7%E5%88%B6%E8%A7%86%E9%A2%91%E5%80%8D%E9%80%9F-Golden%20Right-Flexibly%20control%20the%20playback%20rate%20of%20videos.user.js
-// @updateURL https://update.greasyfork.org/scripts/479321/%E9%BB%84%E9%87%91%E5%8F%B3%E9%94%AE%E3%80%90%E6%94%B9%E3%80%91-%E7%81%B5%E6%B4%BB%E6%8E%A7%E5%88%B6%E8%A7%86%E9%A2%91%E5%80%8D%E9%80%9F-Golden%20Right-Flexibly%20control%20the%20playback%20rate%20of%20videos.meta.js
 // ==/UserScript==
-
 (function () {
     "use strict";
-
-    let right_down_count = 0;
-    let left_down_count = 0;
-    const speed_up_factor = 3;
-    const slow_down_factor = 0.5;
-    let normal_rate = 1;
-    const add_time = 5;
-    let page_video;
-
-    // 添加需要直接快退/快进5秒的网站名单
-    const forceSkipSites = [
-        'tingwu.aliyun.com',
-        // 在这里添加更多网站
-    ];
-
-    // 检查当前网站是否在强制快进名单中
-    const isForceSkipSite = () => {
-        return forceSkipSites.some(site => location.origin.indexOf(site) > -1);
+    const ARROW_LEFT = "ArrowLeft";
+    const ARROW_RIGHT = "ArrowRight";
+    const POPUP_ID = "golden-right-popover";
+    const SPEED_UP_FACTOR = 3;
+    const SLOW_DOWN_FACTOR = 0.5;
+    const SKIP_SECONDS = 5;
+    const FORCE_SKIP_SITES = ["tingwu.aliyun.com"];
+    const EDITABLE_SELECTOR = "input,textarea,select,[contenteditable],[role='textbox']," +
+        ".CodeMirror,.cm-editor,.cm-content,.monaco-editor,.ace_editor,.ace_text-input," +
+        ".xterm,.terminal,.webshell,.webssh";
+    let cachedVideoController = null;
+    let activeDirection = null;
+    let normalRate = 1;
+    let popoverElement = null;
+    let popoverHideTimer = null;
+    const keyState = {
+        [ARROW_LEFT]: { count: 0, longPress: false },
+        [ARROW_RIGHT]: { count: 0, longPress: false },
     };
-
-    function makeArray(arr) {
-        if (arr.item) {
-            var len = arr.length;
-            var array = [];
-            while (len--) {
-                array[len] = arr[len];
-            }
-            return array;
-        }
-        return Array.prototype.slice.call(arr);
-    }
-    const init = () => {
-        if (location.origin.indexOf("youtube.com") > -1) {
-            document.body.addEventListener("keydown", downEvent_YT, true);
-            document.body.parentElement.addEventListener("keyup", upEvent_YT, true);
-        } else {
-            document.body.addEventListener("keydown", downEvent, true);
-            document.body.parentElement.addEventListener("keyup", upEvent, true);
-        }
-    };
-
-    /* for others */
-
-    const getPageVideo = () => {
-        console.log("Finding available Video Element...");
-        const allVideoElementArray = makeArray(
-            document.getElementsByTagName("video")
-        ).concat(makeArray(document.getElementsByTagName("bwp-video")));
-        console.log(allVideoElementArray);
-        const page_video = Array.prototype.find.call(
-            allVideoElementArray,
-            (e) => {
-                if (checkPageVideo(e)) return e;
-            }
-        );
-
-        if (page_video) {
-            console.log("Found the Video Element!");
-            return page_video;
-        } else {
-            console.log("找不到正在播放的Video Element");
-        }
-    };
-    const checkPageVideo = (v) => {
-        if (v) {
-            return v.offsetWidth > 9;
-        } else {
-            return false;
-        }
-    };
-    const relativeEvent = {
-        _stopper: (e) => e.stopPropagation(),
-        // 目前针对腾讯视频
-        shouldPrevent:
-            location.origin.indexOf("qq.com") > -1 ||
-            location.origin.indexOf("wetv.vip") > -1,
+    const videoEventGuard = {
+        active: false,
+        shouldPrevent: isHostMatched("qq.com") || isHostMatched("wetv.vip"),
+        stopper(event) {
+            event.stopPropagation();
+        },
         prevent() {
-            document.body.addEventListener("ratechange", this._stopper, true);
-            document.body.addEventListener("timeupdate", this._stopper, true);
+            if (!this.shouldPrevent || this.active) return;
+            document.addEventListener("ratechange", this.stopper, true);
+            document.addEventListener("timeupdate", this.stopper, true);
+            this.active = true;
         },
         allow() {
-            document.body.removeEventListener(
-                "ratechange",
-                this._stopper,
-                true
-            );
-            document.body.removeEventListener(
-                "timeupdate",
-                this._stopper,
-                true
-            );
+            if (!this.active) return;
+            document.removeEventListener("ratechange", this.stopper, true);
+            document.removeEventListener("timeupdate", this.stopper, true);
+            this.active = false;
         },
     };
-    const downEvent = (e) => {
-        if (e.keyCode !== 39 && e.keyCode !== 37) return;
-
-        if (e.metaKey || e.ctrlKey || e.altKey) {
-            console.log("modifier detected, do nothing...");
+    function isHostMatched(host) {
+        const currentHost = location.hostname || location.host || "";
+        return currentHost === host || currentHost.endsWith("." + host);
+    }
+    function isForceSkipSite() {
+        return FORCE_SKIP_SITES.some(isHostMatched);
+    }
+    function getArrowKey(event) {
+        if (event.key === ARROW_RIGHT || event.keyCode === 39 || event.which === 39) return ARROW_RIGHT;
+        if (event.key === ARROW_LEFT || event.keyCode === 37 || event.which === 37) return ARROW_LEFT;
+        return "";
+    }
+    function shouldIgnoreKeyboardEvent(event) {
+        if (event.simulated || event.defaultPrevented || event.isComposing) return true;
+        if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return true;
+        return isEditableTarget(event.target);
+    }
+    function isEditableTarget(target) {
+        const element = normalizeElement(target);
+        if (!element) return false;
+        const tagName = String(element.tagName || "").toLowerCase();
+        if (tagName === "input" || tagName === "textarea" || tagName === "select") return true;
+        if (element.isContentEditable) return true;
+        if (typeof element.closest !== "function") return false;
+        return Boolean(element.closest(EDITABLE_SELECTOR));
+    }
+    function normalizeElement(target) {
+        if (!target) return null;
+        if (target.nodeType === 3) return target.parentElement;
+        return target.nodeType === 1 || target.tagName ? target : target.parentElement || null;
+    }
+    function consumeKeyboardEvent(event) {
+        if (typeof event.preventDefault === "function") event.preventDefault();
+        if (typeof event.stopPropagation === "function") event.stopPropagation();
+    }
+    function resetKey(direction) {
+        keyState[direction].count = 0;
+        keyState[direction].longPress = false;
+    }
+    function onKeyDown(event) {
+        const direction = getArrowKey(event);
+        if (!direction || shouldIgnoreKeyboardEvent(event)) return;
+        const state = keyState[direction];
+        state.count += 1;
+        if (activeDirection && activeDirection !== direction) {
+            consumeKeyboardEvent(event);
             return;
         }
-
-        if (e.simulated) {
-            console.log("simulated 不处理...");
+        if (isForceSkipSite()) {
+            consumeKeyboardEvent(event);
+        }
+        if (state.count < 2 && !event.repeat) return;
+        if (state.longPress) {
+            consumeKeyboardEvent(event);
             return;
         }
-        e.stopPropagation();
-
-        // 计数+1
-        if (e.keyCode === 39) {
-            right_down_count++;
-            // 长按右键-开始
-            if (right_down_count === 2) {
-                if (checkPageVideo(page_video) || (page_video = getPageVideo())) {
-                    relativeEvent.shouldPrevent && relativeEvent.prevent();
-                    normal_rate = page_video.playbackRate;
-                    page_video.playbackRate = normal_rate * speed_up_factor;
-                    console.log("加速播放中...");
+        const controller = getVideoController();
+        if (!controller) return;
+        startSpeedControl(direction, controller);
+        state.longPress = true;
+        consumeKeyboardEvent(event);
+    }
+    function onKeyUp(event) {
+        const direction = getArrowKey(event);
+        if (!direction || shouldIgnoreKeyboardEvent(event)) return;
+        const state = keyState[direction];
+        const wasLongPress = state.longPress || activeDirection === direction;
+        if (wasLongPress) {
+            consumeKeyboardEvent(event);
+            stopSpeedControl();
+        } else if (isForceSkipSite() && state.count === 1) {
+            consumeKeyboardEvent(event);
+            skipVideo(direction);
+        }
+        resetKey(direction);
+    }
+    function startSpeedControl(direction, controller) {
+        const factor = direction === ARROW_RIGHT ? SPEED_UP_FACTOR : SLOW_DOWN_FACTOR;
+        const nextRateLabel = direction === ARROW_RIGHT ? "加速" : "慢放";
+        normalRate = controller.getRate();
+        controller.setRate(normalRate * factor);
+        cachedVideoController = controller;
+        activeDirection = direction;
+        videoEventGuard.prevent();
+        showPopover(nextRateLabel + " " + formatRate(normalRate * factor), false);
+    }
+    function stopSpeedControl() {
+        if (!activeDirection || !cachedVideoController) return;
+        cachedVideoController.setRate(normalRate);
+        activeDirection = null;
+        videoEventGuard.allow();
+        hidePopover();
+    }
+    function skipVideo(direction) {
+        const controller = getVideoController();
+        if (!controller) return;
+        const seconds = direction === ARROW_RIGHT ? SKIP_SECONDS : -SKIP_SECONDS;
+        controller.seekBy(seconds);
+        showPopover((seconds > 0 ? "前进 " : "后退 ") + Math.abs(seconds) + "s", true);
+    }
+    function getVideoController() {
+        if (cachedVideoController && cachedVideoController.isAvailable()) {
+            return cachedVideoController;
+        }
+        cachedVideoController = createYouTubeController() || createHtmlVideoController();
+        if (!cachedVideoController) {
+            console.log("找不到正在播放的 Video Element");
+        }
+        return cachedVideoController;
+    }
+    function createHtmlVideoController() {
+        const video = findHtmlVideo();
+        if (!video) return null;
+        return {
+            isAvailable() {
+                return isUsableHtmlVideo(video);
+            },
+            getRate() {
+                return Number(video.playbackRate) || 1;
+            },
+            setRate(rate) {
+                video.playbackRate = rate;
+            },
+            seekBy(seconds) {
+                video.currentTime += seconds;
+            },
+        };
+    }
+    function findHtmlVideo() {
+        const videos = getElements("video").concat(getElements("bwp-video"));
+        return videos.find(isPlayingHtmlVideo) || videos.find(isUsableHtmlVideo) || null;
+    }
+    function getElements(tagName) {
+        return Array.prototype.slice.call(document.getElementsByTagName(tagName));
+    }
+    function isPlayingHtmlVideo(video) {
+        return isUsableHtmlVideo(video) && video.paused === false;
+    }
+    function isUsableHtmlVideo(video) {
+        return Boolean(video && video.offsetWidth > 9);
+    }
+    function createYouTubeController() {
+        if (!isHostMatched("youtube.com")) return null;
+        const playerHost = document.getElementById("ytd-player");
+        const player = playerHost && playerHost.player_;
+        if (!isUsableYouTubePlayer(player)) return null;
+        return {
+            isAvailable() {
+                return isUsableYouTubePlayer(player);
+            },
+            getRate() {
+                return Number(player.getPlaybackRate()) || 1;
+            },
+            setRate(rate) {
+                player.setPlaybackRate(rate);
+            },
+            seekBy(seconds) {
+                const targetTime = player.getCurrentTime() + seconds;
+                if (typeof player.seekToStreamTime === "function") {
+                    player.seekToStreamTime(targetTime);
+                } else if (typeof player.seekTo === "function") {
+                    player.seekTo(targetTime, true);
                 }
-            }
-        } else if (e.keyCode === 37) {
-            left_down_count++;
-            // 长按左键-开始
-            if (left_down_count === 2) {
-                if (checkPageVideo(page_video) || (page_video = getPageVideo())) {
-                    relativeEvent.shouldPrevent && relativeEvent.prevent();
-                    normal_rate = page_video.playbackRate;
-                    page_video.playbackRate = normal_rate * slow_down_factor;
-                    console.log("减速播放中...");
-                }
-            }
+            },
+        };
+    }
+    function isUsableYouTubePlayer(player) {
+        if (!player || typeof player.getPlayerState !== "function") return false;
+        const state = player.getPlayerState();
+        return state === 1 || state === 2 || state === 3;
+    }
+    function formatRate(rate) {
+        return Number(rate).toFixed(2).replace(/\.?0+$/, "") + "x";
+    }
+    function showPopover(text, autoHide) {
+        const element = ensurePopover();
+        if (!element) return;
+        clearTimeout(popoverHideTimer);
+        element.textContent = text;
+        element.style.opacity = "1";
+        element.style.transform = "translate(-50%, 0) scale(1)";
+        if (autoHide) {
+            popoverHideTimer = setTimeout(hidePopover, 800);
         }
-    };
-    const upEvent = (e) => {
-        if (e.keyCode !== 39 && e.keyCode !== 37) return;
-
-        if (e.metaKey || e.ctrlKey || e.altKey) {
-            console.log("modifier detected, do nothing...");
-            return;
+    }
+    function hidePopover() {
+        if (!popoverElement) return;
+        clearTimeout(popoverHideTimer);
+        popoverElement.style.opacity = "0";
+        popoverElement.style.transform = "translate(-50%, -8px) scale(0.98)";
+    }
+    function ensurePopover() {
+        const root = getPopoverRoot();
+        if (!root) return null;
+        if (!popoverElement) {
+            popoverElement = document.getElementById(POPUP_ID) || document.createElement("div");
+            popoverElement.id = POPUP_ID;
+            popoverElement.setAttribute("role", "status");
+            popoverElement.setAttribute("aria-live", "polite");
+            applyPopoverStyle(popoverElement);
         }
-
-        e.stopPropagation();
-
-        if (e.keyCode === 39) {
-            // 右键单击
-            if (right_down_count === 1) {
-                if (checkPageVideo(page_video) || (page_video = getPageVideo())) {
-                    if (isForceSkipSite()) {
-                        // 在指定网站上直接快进5秒
-                        page_video.currentTime += add_time;
-                        console.log("前进" + add_time + "秒");
-                    } else {
-                        // 其他网站保持原有行为
-                        console.log("模拟右方向键...");
-                        // 模拟 keydown 事件
-                        let simulatedKeyDown = new KeyboardEvent("keydown", {
-                            bubbles: true,
-                            cancelable: true,
-                            keyCode: 39,
-                            simulated: true
-                        });
-                        document.dispatchEvent(simulatedKeyDown);
-
-                        // 模拟 keyup 事件
-                        let simulatedKeyUp = new KeyboardEvent("keyup", {
-                            bubbles: true,
-                            cancelable: true,
-                            keyCode: 39,
-                            simulated: true
-                        });
-                        document.dispatchEvent(simulatedKeyUp);
-                    }
-                }
-            }
-            right_down_count = 0;
-        } else if (e.keyCode === 37) {
-            // 左键单击
-            if (left_down_count === 1) {
-                if (checkPageVideo(page_video) || (page_video = getPageVideo())) {
-                    if (isForceSkipSite()) {
-                        // 在指定网站上直接快退5秒
-                        page_video.currentTime -= add_time;
-                        console.log("后退" + add_time + "秒");
-                    } else {
-                        // 其他网站保持原有行为
-                        console.log("模拟左方向键...");
-                        // 模拟 keydown 事件
-                        let simulatedKeyDown = new KeyboardEvent("keydown", {
-                            bubbles: true,
-                            cancelable: true,
-                            keyCode: 37,
-                            simulated: true
-                        });
-                        document.dispatchEvent(simulatedKeyDown);
-
-                        // 模拟 keyup 事件
-                        let simulatedKeyUp = new KeyboardEvent("keyup", {
-                            bubbles: true,
-                            cancelable: true,
-                            keyCode: 37,
-                            simulated: true
-                        });
-                        document.dispatchEvent(simulatedKeyUp);
-                    }
-                }
-            }
-            left_down_count = 0;
+        if (popoverElement.parentElement !== root) {
+            root.appendChild(popoverElement);
         }
-
-        // 长按结束-恢复正常速度
-        if (page_video && page_video.playbackRate !== normal_rate) {
-            page_video.playbackRate = normal_rate;
-            relativeEvent.shouldPrevent && relativeEvent.allow();
-        }
-    };
-
-    /* for youtube */
-
-    const getPageVideo_YT = () => {
-        console.log("Finding available Video Element...");
-        let pv;
-
-        if (document.getElementById("ytd-player") && checkPageVideo_YT(document.getElementById("ytd-player").player_))
-            pv = document.getElementById("ytd-player").player_
-
-        if (pv) {
-            console.log("Found the Video Element!");
-            return pv;
-        } else {
-            console.log("找不到正在播放的Video Element");
-        }
-    };
-    const checkPageVideo_YT = (v) => {
-        if (v) {
-            return v.getPlayerState() == 1 || v.getPlayerState() == 2;
-        } else {
-            return false;
-        }
-    };
-    const downEvent_YT = (e) => {
-        if (e.keyCode !== 39 && e.keyCode !== 37) return;
-
-        if (e.metaKey || e.ctrlKey || e.altKey) {
-            console.log("modifier detected, do nothing...");
-            return;
-        }
-
-        e.stopPropagation();
-
-        if (e.keyCode === 39) {
-            right_down_count++;
-            // 长按右键-开始
-            if (right_down_count === 2) {
-                if (checkPageVideo_YT(page_video) || (page_video = getPageVideo_YT())) {
-                    normal_rate = page_video.getPlaybackRate();
-                    page_video.setPlaybackRate(normal_rate * speed_up_factor);
-                    console.log("加速播放中...");
-                }
-            }
-        } else if (e.keyCode === 37) {
-            left_down_count++;
-            // 长按左键-开始
-            if (left_down_count === 2) {
-                if (checkPageVideo_YT(page_video) || (page_video = getPageVideo_YT())) {
-                    normal_rate = page_video.getPlaybackRate();
-                    page_video.setPlaybackRate(normal_rate * slow_down_factor);
-                    console.log("减速播放中...");
-                }
-            }
-        }
-    };
-    const upEvent_YT = (e) => {
-        if (e.keyCode !== 39 && e.keyCode !== 37) return;
-
-        if (e.metaKey || e.ctrlKey || e.altKey) {
-            console.log("modifier detected, do nothing...");
-            return;
-        }
-        
-        e.stopPropagation();
-
-        if (e.keyCode === 39) {
-            // 右键单击
-            if (right_down_count === 1) {
-                if (checkPageVideo_YT(page_video) || (page_video = getPageVideo_YT())) {
-                    if (isForceSkipSite()) {
-                        // 在指定网站上直接快进5秒
-                        page_video.seekToStreamTime(page_video.getCurrentTime() + add_time);
-                        console.log("前进" + add_time + "秒");
-                    } else {
-                        // 其他网站保持原有行为
-                        console.log("模拟右方向键...");
-                        let simulatedKeyDown = new KeyboardEvent("keydown", {
-                            bubbles: true,
-                            cancelable: true,
-                            keyCode: 39,
-                            simulated: true
-                        });
-                        document.dispatchEvent(simulatedKeyDown);
-
-                        let simulatedKeyUp = new KeyboardEvent("keyup", {
-                            bubbles: true,
-                            cancelable: true,
-                            keyCode: 39,
-                            simulated: true
-                        });
-                        document.dispatchEvent(simulatedKeyUp);
-                    }
-                }
-            }
-            right_down_count = 0;
-        } else if (e.keyCode === 37) {
-            // 左键单击
-            if (left_down_count === 1) {
-                if (checkPageVideo_YT(page_video) || (page_video = getPageVideo_YT())) {
-                    if (isForceSkipSite()) {
-                        // 在指定网站上直接快退5秒
-                        page_video.seekToStreamTime(page_video.getCurrentTime() - add_time);
-                        console.log("后退" + add_time + "秒");
-                    } else {
-                        // 其他网站保持原有行为
-                        console.log("模拟左方向键...");
-                        let simulatedKeyDown = new KeyboardEvent("keydown", {
-                            bubbles: true,
-                            cancelable: true,
-                            keyCode: 37,
-                            simulated: true
-                        });
-                        document.dispatchEvent(simulatedKeyDown);
-
-                        let simulatedKeyUp = new KeyboardEvent("keyup", {
-                            bubbles: true,
-                            cancelable: true,
-                            keyCode: 37,
-                            simulated: true
-                        });
-                        document.dispatchEvent(simulatedKeyUp);
-                    }
-                }
-            }
-            left_down_count = 0;
-        }
-
-        // 长按结束-恢复正常速度
-        if (page_video && page_video.playbackRate !== normal_rate) {
-            page_video.setPlaybackRate(normal_rate);
-        }
-    };
-
-    /* initiate */
-
+        return popoverElement;
+    }
+    function getPopoverRoot() {
+        return document.fullscreenElement ||
+            document.webkitFullscreenElement ||
+            document.mozFullScreenElement ||
+            document.msFullscreenElement ||
+            document.documentElement ||
+            document.body;
+    }
+    function applyPopoverStyle(element) {
+        element.style.cssText = "all: initial; position: fixed; left: 50%; top: 18%; transform: translate(-50%, -8px) scale(0.98); min-width: 118px; padding: 10px 16px; border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.18); background: linear-gradient(135deg, rgba(17, 24, 39, 0.94), rgba(31, 41, 55, 0.92)); color: #fff; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.28); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); font: 600 15px/1.4 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; letter-spacing: 0; text-align: center; pointer-events: none; user-select: none; opacity: 0; transition: opacity 120ms ease, transform 120ms ease;";
+        element.style.setProperty("z-index", "2147483647", "important");
+    }
+    function init() {
+        document.addEventListener("keydown", onKeyDown, true);
+        document.addEventListener("keyup", onKeyUp, true);
+    }
     init();
 })();
