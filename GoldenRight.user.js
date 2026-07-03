@@ -3,7 +3,7 @@
 // @description  Press and hold arrow keys to control video speed: right key (→) for 3x speed, left key (←) for 0.5x speed
 // @namespace    http://tampermonkey.net/
 // @homepage     https://github.com/SkyJinXX/Golden-Right
-// @version      2.8
+// @version      2.9
 // @author       SkyJin & edr1412
 // @include     http://*
 // @include     https://*
@@ -16,8 +16,6 @@
     const POPUP_ID = "golden-right-popover";
     const SPEED_UP_FACTOR = 3;
     const SLOW_DOWN_FACTOR = 0.5;
-    const SKIP_SECONDS = 5;
-    const FORCE_SKIP_SITES = ["tingwu.aliyun.com"];
     const EDITABLE_SELECTOR = "input,textarea,select,[contenteditable],[role='textbox']," +
         ".CodeMirror,.cm-editor,.cm-content,.monaco-editor,.ace_editor,.ace_text-input," +
         ".xterm,.terminal,.webshell,.webssh";
@@ -27,8 +25,8 @@
     let popoverElement = null;
     let popoverHideTimer = null;
     const keyState = {
-        [ARROW_LEFT]: { count: 0, longPress: false },
-        [ARROW_RIGHT]: { count: 0, longPress: false },
+        [ARROW_LEFT]: { count: 0, longPress: false, target: null },
+        [ARROW_RIGHT]: { count: 0, longPress: false, target: null },
     };
     const videoEventGuard = {
         active: false,
@@ -52,9 +50,6 @@
     function isHostMatched(host) {
         const currentHost = location.hostname || location.host || "";
         return currentHost === host || currentHost.endsWith("." + host);
-    }
-    function isForceSkipSite() {
-        return FORCE_SKIP_SITES.some(isHostMatched);
     }
     function getArrowKey(event) {
         if (event.key === ARROW_RIGHT || event.keyCode === 39 || event.which === 39) return ARROW_RIGHT;
@@ -87,17 +82,22 @@
     function resetKey(direction) {
         keyState[direction].count = 0;
         keyState[direction].longPress = false;
+        keyState[direction].target = null;
     }
     function onKeyDown(event) {
         const direction = getArrowKey(event);
         if (!direction || shouldIgnoreKeyboardEvent(event)) return;
         const state = keyState[direction];
         state.count += 1;
+        const controller = getVideoController(true);
+        if (state.count === 1) {
+            state.target = normalizeElement(event.target) || document.activeElement || document;
+        }
         if (activeDirection && activeDirection !== direction) {
             consumeKeyboardEvent(event);
             return;
         }
-        if (isForceSkipSite()) {
+        if (controller) {
             consumeKeyboardEvent(event);
         }
         if (state.count < 2 && !event.repeat) return;
@@ -105,7 +105,6 @@
             consumeKeyboardEvent(event);
             return;
         }
-        const controller = getVideoController();
         if (!controller) return;
         startSpeedControl(direction, controller);
         state.longPress = true;
@@ -119,9 +118,9 @@
         if (wasLongPress) {
             consumeKeyboardEvent(event);
             stopSpeedControl();
-        } else if (isForceSkipSite() && state.count === 1) {
+        } else if (state.count === 1 && cachedVideoController && cachedVideoController.isAvailable()) {
             consumeKeyboardEvent(event);
-            skipVideo(direction);
+            replayArrowKey(direction, state.target);
         }
         resetKey(direction);
     }
@@ -142,19 +141,38 @@
         videoEventGuard.allow();
         hidePopover();
     }
-    function skipVideo(direction) {
-        const controller = getVideoController();
-        if (!controller) return;
-        const seconds = direction === ARROW_RIGHT ? SKIP_SECONDS : -SKIP_SECONDS;
-        controller.seekBy(seconds);
-        showPopover((seconds > 0 ? "前进 " : "后退 ") + Math.abs(seconds) + "s", true);
+    function replayArrowKey(direction, target) {
+        dispatchSimulatedArrow("keydown", direction, target);
+        dispatchSimulatedArrow("keyup", direction, target);
     }
-    function getVideoController() {
+    function dispatchSimulatedArrow(type, direction, target) {
+        const keyCode = direction === ARROW_RIGHT ? 39 : 37;
+        const event = new KeyboardEvent(type, {
+            key: direction,
+            code: direction,
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+        });
+        defineEventValue(event, "keyCode", keyCode);
+        defineEventValue(event, "which", keyCode);
+        defineEventValue(event, "simulated", true);
+        const dispatchTarget = target && typeof target.dispatchEvent === "function" ? target : document;
+        dispatchTarget.dispatchEvent(event);
+    }
+    function defineEventValue(event, name, value) {
+        try {
+            Object.defineProperty(event, name, { get: () => value });
+        } catch (error) {
+            event[name] = value;
+        }
+    }
+    function getVideoController(silent) {
         if (cachedVideoController && cachedVideoController.isAvailable()) {
             return cachedVideoController;
         }
         cachedVideoController = createYouTubeController() || createHtmlVideoController();
-        if (!cachedVideoController) {
+        if (!cachedVideoController && !silent) {
             console.log("找不到正在播放的 Video Element");
         }
         return cachedVideoController;
@@ -171,9 +189,6 @@
             },
             setRate(rate) {
                 video.playbackRate = rate;
-            },
-            seekBy(seconds) {
-                video.currentTime += seconds;
             },
         };
     }
@@ -204,14 +219,6 @@
             },
             setRate(rate) {
                 player.setPlaybackRate(rate);
-            },
-            seekBy(seconds) {
-                const targetTime = player.getCurrentTime() + seconds;
-                if (typeof player.seekToStreamTime === "function") {
-                    player.seekToStreamTime(targetTime);
-                } else if (typeof player.seekTo === "function") {
-                    player.seekTo(targetTime, true);
-                }
             },
         };
     }
