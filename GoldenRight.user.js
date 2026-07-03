@@ -235,8 +235,7 @@
         if (!element) return;
         clearTimeout(popoverHideTimer);
         element.textContent = text;
-        element.style.opacity = "1";
-        element.style.transform = "translate(-50%, 0) scale(1)";
+        element.style.display = "block";
         if (autoHide) {
             popoverHideTimer = setTimeout(hidePopover, 800);
         }
@@ -244,8 +243,7 @@
     function hidePopover() {
         if (!popoverElement) return;
         clearTimeout(popoverHideTimer);
-        popoverElement.style.opacity = "0";
-        popoverElement.style.transform = "translate(-50%, -8px) scale(0.98)";
+        popoverElement.style.display = "none";
     }
     function ensurePopover() {
         const root = getPopoverRoot();
@@ -271,7 +269,7 @@
             document.body;
     }
     function applyPopoverStyle(element) {
-        element.style.cssText = "all: initial; position: fixed; left: 50%; top: 18%; transform: translate(-50%, -8px) scale(0.98); min-width: 118px; padding: 10px 16px; border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.18); background: linear-gradient(135deg, rgba(17, 24, 39, 0.94), rgba(31, 41, 55, 0.92)); color: #fff; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.28); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); font: 600 15px/1.4 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; letter-spacing: 0; text-align: center; pointer-events: none; user-select: none; opacity: 0; transition: opacity 120ms ease, transform 120ms ease;";
+        element.style.cssText = "all: initial; position: fixed; left: 50%; top: 18%; transform: translate(-50%, 0); min-width: 96px; padding: 8px 14px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.14); background: rgba(0, 0, 0, 0.72); color: #fff; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18); font: 600 14px/1.35 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; letter-spacing: 0; text-align: center; pointer-events: none; user-select: none; display: none;";
         element.style.setProperty("z-index", "2147483647", "important");
     }
     function init() {
