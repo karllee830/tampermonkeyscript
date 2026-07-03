@@ -3,7 +3,7 @@
 // @description  Press and hold arrow keys to control video speed: right key (→) for 3x speed, left key (←) for 0.5x speed
 // @namespace    http://tampermonkey.net/
 // @homepage     https://github.com/SkyJinXX/Golden-Right
-// @version      3.0
+// @version      3.1
 // @author       SkyJin & edr1412
 // @include     http://*
 // @include     https://*
@@ -17,7 +17,6 @@
     const SPEED_UP_FACTOR = 3;
     const SLOW_DOWN_FACTOR = 0.5;
     const LONG_PRESS_DELAY_MS = 220;
-    const AUDIO_GUARD_MS = 80;
     const EDITABLE_SELECTOR = "input,textarea,select,[contenteditable],[role='textbox']," +
         ".CodeMirror,.cm-editor,.cm-content,.monaco-editor,.ace_editor,.ace_text-input," +
         ".xterm,.terminal,.webshell,.webssh";
@@ -26,7 +25,6 @@
     let normalRate = 1;
     let popoverElement = null;
     let popoverHideTimer = null;
-    const audioGuard = { timer: null, restoreMuted: null, controller: null };
     const keyState = {
         [ARROW_LEFT]: { count: 0, longPress: false, target: null, timer: null },
         [ARROW_RIGHT]: { count: 0, longPress: false, target: null, timer: null },
@@ -143,7 +141,7 @@
         const factor = direction === ARROW_RIGHT ? SPEED_UP_FACTOR : SLOW_DOWN_FACTOR;
         const nextRateLabel = direction === ARROW_RIGHT ? "加速" : "慢放";
         normalRate = controller.getRate();
-        setRateQuietly(controller, normalRate * factor);
+        controller.setRate(normalRate * factor);
         cachedVideoController = controller;
         activeDirection = direction;
         videoEventGuard.prevent();
@@ -151,32 +149,10 @@
     }
     function stopSpeedControl() {
         if (!activeDirection || !cachedVideoController) return;
-        setRateQuietly(cachedVideoController, normalRate);
+        cachedVideoController.setRate(normalRate);
         activeDirection = null;
         videoEventGuard.allow();
         hidePopover();
-    }
-    function setRateQuietly(controller, rate) {
-        if (typeof controller.getMuted !== "function" || typeof controller.setMuted !== "function") {
-            controller.setRate(rate);
-            return;
-        }
-        if (audioGuard.controller && audioGuard.controller !== controller) restoreAudio();
-        if (audioGuard.restoreMuted === null) audioGuard.restoreMuted = Boolean(controller.getMuted());
-        audioGuard.controller = controller;
-        clearTimeout(audioGuard.timer);
-        if (!audioGuard.restoreMuted) controller.setMuted(true);
-        controller.setRate(rate);
-        audioGuard.timer = setTimeout(restoreAudio, AUDIO_GUARD_MS);
-    }
-    function restoreAudio() {
-        if (audioGuard.controller && audioGuard.restoreMuted !== null) {
-            audioGuard.controller.setMuted(audioGuard.restoreMuted);
-        }
-        clearTimeout(audioGuard.timer);
-        audioGuard.timer = null;
-        audioGuard.restoreMuted = null;
-        audioGuard.controller = null;
     }
     function replayArrowKey(direction, target) {
         dispatchSimulatedArrow("keydown", direction, target); dispatchSimulatedArrow("keyup", direction, target);
@@ -210,8 +186,6 @@
             isAvailable() { return isUsableHtmlVideo(video); },
             getRate() { return Number(video.playbackRate) || 1; },
             setRate(rate) { video.playbackRate = rate; },
-            getMuted() { return video.muted; },
-            setMuted(muted) { video.muted = muted; },
         };
     }
     function findHtmlVideo() {
@@ -230,9 +204,6 @@
             isAvailable() { return isUsableYouTubePlayer(player); },
             getRate() { return Number(player.getPlaybackRate()) || 1; },
             setRate(rate) { player.setPlaybackRate(rate); },
-            getMuted: typeof player.isMuted === "function" ? () => player.isMuted() : null,
-            setMuted: typeof player.mute === "function" && typeof player.unMute === "function" ?
-                (muted) => muted ? player.mute() : player.unMute() : null,
         };
     }
     function isUsableYouTubePlayer(player) {
